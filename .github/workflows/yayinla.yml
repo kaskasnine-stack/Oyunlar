@@ -1,0 +1,119 @@
+name: Yayinla
+on:
+  push:
+    paths: ['*.html', '.github/workflows/yayinla.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: yayin
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: APK yap ve yayinla
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,re,glob,json,html,hashlib,shutil,zipfile,subprocess as sp
+
+          def run(*a): sp.run(a,check=True)
+          def newest(p): return max(glob.glob(p),key=lambda x:[int(n) for n in re.findall(r'\d+',os.path.basename(x))])
+          SDK=os.environ['ANDROID_HOME']
+          BT=newest(SDK+'/build-tools/*')
+          JAR=newest(SDK+'/platforms/android-*')+'/android.jar'
+
+          JAVA='''package raf.app;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.webkit.*;
+          public class MainActivity extends Activity {
+            protected void onCreate(Bundle b) {
+              super.onCreate(b);
+              WebView w = new WebView(this);
+              WebSettings s = w.getSettings();
+              s.setJavaScriptEnabled(true);
+              s.setDomStorageEnabled(true);
+              s.setMediaPlaybackRequiresUserGesture(false);
+              w.setWebViewClient(new WebViewClient() {
+                public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                  Uri u = r.getUrl();
+                  if ("file".equals(u.getScheme())) return false;
+                  try { startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (Exception e) {}
+                  return true;
+                }
+              });
+              w.setWebChromeClient(new WebChromeClient());
+              setContentView(w);
+              w.loadUrl("file:///android_asset/index.html");
+            }
+          }
+          '''
+
+          MANIFEST='''<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="__PKG__" android:versionCode="1" android:versionName="1.0">
+          <uses-permission android:name="android.permission.INTERNET"/>
+          <application android:label="__LABEL__" android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen">
+          <activity android:name="raf.app.MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">
+          <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+          </activity></application></manifest>'''
+
+          STORE='''<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+          <style>body{background:#1d1530;color:#f3eefc;font:17px sans-serif;margin:16px}a{display:block;background:#2b2146;color:inherit;text-decoration:none;padding:16px;border-radius:10px;margin:10px 0}.y{background:#ffb238;color:#1d1530;font-weight:700;text-align:center}</style>
+          <h1>Oyun Rafı</h1>
+          <a class="y" href="https://github.com/__REPO__/upload/__BR__">Yayınla</a>
+          <a href="index.html">Listeyi yenile</a>
+          <div id="l">Yükleniyor…</div>
+          <script>
+          const l=document.getElementById('l');
+          fetch('https://api.github.com/repos/__REPO__/releases/tags/oyunlar',{cache:'no-store'}).then(r=>{if(!r.ok)throw 0;return r.json()}).then(d=>{
+            l.textContent='';
+            d.assets.filter(a=>!a.name.startsWith('Uygulama.')).forEach(a=>{
+              const x=document.createElement('a');x.href=a.browser_download_url;
+              x.textContent=(a.label||a.name)+' (APK indir)';l.append(x);
+            });
+            if(!l.children.length)l.textContent='Henüz oyun yok.';
+          }).catch(()=>l.textContent='Liste alınamadı. İnterneti kontrol et.');
+          </script>'''
+
+          def build(name,label,pkg,page):
+              shutil.rmtree('/tmp/b',ignore_errors=True)
+              os.makedirs('/tmp/b/assets'); os.makedirs('/tmp/b/cls')
+              open('/tmp/b/assets/index.html','w').write(page)
+              open('/tmp/b/MainActivity.java','w').write(JAVA)
+              open('/tmp/b/AndroidManifest.xml','w').write(MANIFEST.replace('__PKG__',pkg).replace('__LABEL__',label))
+              run('javac','-source','8','-target','8','-classpath',JAR,'-d','/tmp/b/cls','/tmp/b/MainActivity.java')
+              run(BT+'/d8','--lib',JAR,'--min-api','24','--output','/tmp/b',*glob.glob('/tmp/b/cls/raf/app/*.class'))
+              run(BT+'/aapt2','link','-o','/tmp/b/u.apk','-I',JAR,'--manifest','/tmp/b/AndroidManifest.xml','-A','/tmp/b/assets','--min-sdk-version','24','--target-sdk-version','34')
+              with zipfile.ZipFile('/tmp/b/u.apk','a') as z: z.write('/tmp/b/classes.dex','classes.dex')
+              run(BT+'/zipalign','-f','4','/tmp/b/u.apk','/tmp/b/a.apk')
+              run(BT+'/apksigner','sign','--ks','/tmp/key.jks','--ks-pass','pass:android','--out','/tmp/'+name,'/tmp/b/a.apk')
+
+          store=STORE.replace('__REPO__',os.environ['GITHUB_REPOSITORY']).replace('__BR__',os.environ['GITHUB_REF_NAME'])
+          items=[('Uygulama','Oyun Rafı','raf.magaza',store)]
+          for f in sorted(glob.glob('*.html')):
+              page=open(f,encoding='utf-8',errors='replace').read()
+              m=re.search(r'<title>(.*?)</title>',page,re.I|re.S)
+              title=(html.unescape(m.group(1)) if m else '').strip() or f[:-5]
+              title=' '.join(re.sub(r'["\\#<>&@?]','',title.replace("'",'’')).split()) or 'Oyun'
+              slug=f[:-5].translate(str.maketrans('çğıöşüÇĞİÖŞÜ','cgiosuCGIOSU')).lower()
+              slug=re.sub(r'[^a-z0-9]+','-',slug).strip('-') or 'oyun'
+              items.append((slug,title,'raf.g'+hashlib.sha1(f.encode()).hexdigest()[:10],page))
+
+          if sp.run(['gh','release','view','oyunlar'],capture_output=True).returncode:
+              run('gh','release','create','oyunlar','--title','Oyunlar','--notes','APK dosyaları')
+          old={a['name'] for a in json.loads(sp.check_output(['gh','release','view','oyunlar','--json','assets']))['assets']}
+          run('keytool','-genkeypair','-keystore','/tmp/key.jks','-storepass','android','-keypass','android','-alias','a','-keyalg','RSA','-keysize','2048','-validity','10000','-dname','CN=OyunRafi')
+          keep=set()
+          for slug,title,pkg,page in items:
+              h=hashlib.sha1((JAVA+MANIFEST+title+page).encode()).hexdigest()[:8]
+              name=f'{slug}.{pkg[-10:]}.{h}.apk'
+              keep.add(name)
+              if name not in old:
+                  build(name,title,pkg,page)
+                  run('gh','release','upload','oyunlar',f'/tmp/{name}#{title}')
+          for name in old-keep:
+              run('gh','release','delete-asset','oyunlar',name,'-y')
+          PY
